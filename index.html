@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Format Document Watermarking</title>
+    <!-- PDF.js for previewing PDFs -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js"></script>
+    <!-- pdf-lib for editing PDFs -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+</head>
+<body class="bg-gray-100 min-h-screen p-8">
+    <div class="max-w-4xl mx-auto bg-white rounded-lg shadow-lg p-6">
+        <div class="text-2xl font-bold mb-6 text-gray-800 flex items-center">
+            <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                      d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+            </svg>
+            Multi-Format Document Watermarking
+        </div>
+
+        <div class="mb-4 text-sm text-gray-600">
+            Maximum file size: 20MB | Supported formats: PDF, PNG, JPG, JPEG | Preserves original quality
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <!-- Left panel: controls -->
+            <div class="space-y-6">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-2">Upload Document</label>
+                    <input type="file" accept=".pdf,.png,.jpg,.jpeg" id="fileInput"
+                           class="w-full p-2 border rounded">
+                    <div id="fileError" class="text-red-500 text-sm mt-1 hidden"></div>
+                </div>
+
+                <div class="space-y-4">
+                    <label class="block text-sm font-medium text-gray-700">Watermark Settings</label>
+                    <input type="text" id="watermarkText" placeholder="Watermark Text"
+                           class="w-full p-2 border rounded">
+                    <input type="date" id="expirationDate"
+                           class="w-full p-2 border rounded">
+                    <input type="text" id="purpose" placeholder="Purpose"
+                           class="w-full p-2 border rounded">
+
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-sm text-gray-600 mb-1">Font Size</label>
+                            <input type="number" id="fontSize" value="24" min="8" max="72"
+                                   class="w-full p-2 border rounded">
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-600 mb-1">Opacity</label>
+                            <input type="number" id="opacity" value="0.3" min="0.1" max="1"
+                                   step="0.1" class="w-full p-2 border rounded">
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-600 mb-1">Angle (degrees)</label>
+                            <input type="number" id="angle" value="45" min="-180" max="180"
+                                   class="w-full p-2 border rounded">
+                        </div>
+                    </div>
+                </div>
+
+                <button id="processButton" disabled
+                        class="w-full bg-blue-600 text-white py-2 px-4 rounded hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed">
+                    Process and Download
+                </button>
+
+                <div id="documentId" class="mt-4 p-4 bg-gray-100 rounded hidden">
+                    <div class="text-sm font-medium text-gray-700">Document ID:</div>
+                    <div class="text-gray-600 break-all"></div>
+                </div>
+            </div>
+
+            <!-- Right panel: preview -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-2">Preview</label>
+                <div class="border rounded p-4 bg-gray-50 min-h-[400px] flex items-center justify-center">
+                    <canvas id="preview" class="max-w-full"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ---------- Setup ----------
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+            'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+        const { PDFDocument, rgb, StandardFonts, degrees } = PDFLib;
+
+        const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB
+        const SUPPORTED_FORMATS = ['application/pdf', 'image/png', 'image/jpeg'];
+
+        let currentFile = null;
+        let fileBytes = null;               // ArrayBuffer from the selected file
+        const documentIdElement = document.getElementById('documentId');
+        const processButton = document.getElementById('processButton');
+        const fileInput = document.getElementById('fileInput');
+        const canvas = document.getElementById('preview');
+        const ctx = canvas.getContext('2d');
+
+        // ---------- UI helpers ----------
+        const showError = (msg) => {
+            const el = document.getElementById('fileError');
+            el.textContent = msg;
+            el.classList.remove('hidden');
+        };
+        const hideError = () => {
+            document.getElementById('fileError').classList.add('hidden');
+        };
+        const generateDocumentId = () => {
+            const arr = new Uint32Array(4);
+            crypto.getRandomValues(arr);
+            return Array.from(arr, n => n.toString(16)).join('-');
+        };
+
+        // ---------- Drawing ----------
+        const drawWatermark = (context, text, fontSize, opacity, angle) => {
+            context.save();
+            context.globalAlpha = opacity;
+            context.font = `${fontSize}px Arial`;
+            context.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            context.translate(canvas.width / 2, canvas.height / 2);
+            context.rotate((angle * Math.PI) / 180);
+            context.fillText(text, -100, 0);
+            context.restore();
+        };
+
+        // ---------- Preview ----------
+        const updatePreview = async () => {
+            if (!currentFile) return;
+
+            const text = document.getElementById('watermarkText').value || 'CONFIDENTIAL';
+            const fontSize = document.getElementById('fontSize').value;
+            const opacity = document.getElementById('opacity').value;
+            const angle = document.getElementById('angle').value;
+
+            if (currentFile.type === 'application/pdf') {
+                const pdf = await pdfjsLib.getDocument(fileBytes).promise;
+                const page = await pdf.getPage(1);
+                const viewport = page.getViewport({ scale: 1 });
+                canvas.width = viewport.width;
+                canvas.height = viewport.height;
+
+                await page.render({ canvasContext: ctx, viewport }).promise;
+                drawWatermark(ctx, text, fontSize, opacity, angle);
+            } else {
+                // Image preview
+                const img = new Image();
+                img.onload = () => {
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    ctx.drawImage(img, 0, 0);
+                    drawWatermark(ctx, text, fontSize, opacity, angle);
+                };
+                img.src = URL.createObjectURL(currentFile);
+            }
+        };
+
+        // ---------- Image processing ----------
+        const processImage = async (imageFile) => {
+            const img = new Image();
+            return new Promise((resolve, reject) => {
+                img.onload = () => {
+                    const tmpCanvas = document.createElement('canvas');
+                    // Keep original dimensions for best quality
+                    tmpCanvas.width = img.naturalWidth;
+                    tmpCanvas.height = img.naturalHeight;
+                    const tmpCtx = tmpCanvas.getContext('2d', {
+                        alpha: true,
+                        imageSmoothingEnabled: true,
+                        imageSmoothingQuality: 'high'
+                    });
+
+                    tmpCtx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight);
+
+                    const text = document.getElementById('watermarkText').value || 'CONFIDENTIAL';
+                    const fontSize = document.getElementById('fontSize').value;
+                    const opacity = document.getElementById('opacity').value;
+                    const angle = document.getElementById('angle').value;
+
+                    drawWatermark(tmpCtx, text, fontSize, opacity, angle);
+
+                    const quality = imageFile.type === 'image/jpeg' ? 1.0 : undefined;
+                    tmpCanvas.toBlob(blob => resolve(blob), imageFile.type, quality);
+                };
+                img.onerror = reject;
+                img.setAttribute('crossOrigin', 'anonymous');
+                img.src = URL.createObjectURL(imageFile);
+            });
+        };
+
+        // ---------- File selection ----------
+        fileInput.addEventListener('change', async (e) => {
+            hideError();
+            const file = e.target.files[0];
+            if (!file) return;
+
+            if (!SUPPORTED_FORMATS.includes(file.type)) {
+                showError('Please select a PDF or image file (PNG, JPG, JPEG)');
+                return;
+            }
+            if (file.size > MAX_FILE_SIZE) {
+                showError('File size exceeds 20 MB limit');
+                return;
+            }
+
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                fileBytes = arrayBuffer;          // keep for pdf.js preview
+                currentFile = file;
+
+                const docId = generateDocumentId();
+                documentIdElement.querySelector('div:last-child').textContent = docId;
+                documentIdElement.classList.remove('hidden');
+
+                processButton.disabled = false;
+                await updatePreview();
+            } catch (err) {
+                console.error(err);
+                showError('Error processing file');
+            }
+        });
+
+        // Update preview when any watermark setting changes
+        ['watermarkText', 'fontSize', 'opacity', 'angle'].forEach(id => {
+            document.getElementById(id).addEventListener('input', updatePreview);
+        });
+
+        // ---------- Main processing ----------
+        processButton.addEventListener('click', async () => {
+            if (!currentFile) return;
+
+            try {
+                processButton.disabled = true;
+                processButton.textContent = 'Processing…';
+
+                let resultBlob;
+
+                if (currentFile.type === 'application/pdf') {
+                    // Gather parameters
+                    const text = document.getElementById('watermarkText').value || 'CONFIDENTIAL';
+                    const fontSize = parseInt(document.getElementById('fontSize').value);
+                    const opacity = parseFloat(document.getElementById('opacity').value);
+                    const angle = parseInt(document.getElementById('angle').value);
+                    const documentId = documentIdElement.querySelector('div:last-child').textContent;
+
+                    // Load PDF – note the conversion to Uint8Array
+                    const pdfDoc = await PDFDocument.load(new Uint8Array(fileBytes), {
+                        ignoreEncryption: true,
+                        updateMetadata: false
+                    });
+
+                    const pages = pdfDoc.getPages();
+                    const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+                    pages.forEach(page => {
+                        const { width, height } = page.getSize();
+                        page.drawText(text, {
+                            x: width / 2 - 100,
+                            y: height / 2,
+                            size: fontSize,
+                            font: helvetica,
+                            color: rgb(0, 0, 0),
+                            opacity: opacity,
+                            rotate: degrees(angle)
+                        });
+                    });
+
+                    // Optional metadata (kept simple)
+                    pdfDoc.setTitle('Watermarked Document');
+                    pdfDoc.setSubject('Secure Document');
+                    pdfDoc.setKeywords(['watermark', 'secure', documentId]);
+                    pdfDoc.setCreator('Multi-Format Watermarking Tool');
+                    pdfDoc.setProducer('Secure Document Watermarking');
+                    pdfDoc.setCreationDate(new Date());
+                    pdfDoc.setModificationDate(new Date());
+
+                    const pdfBytes = await pdfDoc.save();
+                    resultBlob = new Blob([pdfBytes], { type: 'application/pdf' });
+                } else {
+                    // Image handling
+                    resultBlob = await processImage(currentFile);
+                }
+
+                // Trigger download
+                const url = URL.createObjectURL(resultBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `watermarked-${fileInput.files[0].name}`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            } catch (err) {
+                console.error(err);
+                showError('Error creating watermarked document');
+            } finally {
+                processButton.disabled = false;
+                processButton.textContent = 'Process and Download';
+            }
+        });
+    </script>
+</body>
+</html>
